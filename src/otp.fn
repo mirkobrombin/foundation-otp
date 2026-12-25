@@ -1,5 +1,6 @@
 package otp
 
+import sha1
 import sha2
 import std.bytes
 import std.format
@@ -59,7 +60,7 @@ struct Secret {
 
     fn sign(self, message bytes.Bytes) own bytes.Bytes {
         match self.Algorithm {
-            SHA1: hmacSha1(self.data, message)
+            SHA1: sha1.Hmac(self.data, message)
             SHA256: sha2.Hmac(.SHA256, self.data, message)
             SHA512: sha2.Hmac(.SHA512, self.data, message)
         }
