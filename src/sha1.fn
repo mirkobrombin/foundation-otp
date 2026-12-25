@@ -1,0 +1,131 @@
+package otp
+
+import std.bytes
+import vec
+
+// SHA-1 is broken where somebody can choose the data that is signed. A code
+// made with a secret key is not such a place, and applications know no other
+// digest for sure.
+fn sha1(data bytes.Bytes) own bytes.Bytes {
+    var state = vec.NewWords()
+    state.Push(0x67452301)
+    state.Push(0xEFCDAB89)
+    state.Push(0x98BADCFE)
+    state.Push(0x10325476)
+    state.Push(0xC3D2E1F0)
+    const size = lengthOf(data)
+    const whole = (size + 8) / 64 * 64 + 64
+    var plan = vec.NewWords()
+    var at u64 = 0
+    while at < whole {
+        plan.Push(wordAt(data, size, whole, at))
+        at += 4
+        if at % 64 == 0 {
+            mix(&state, &plan)
+            plan = vec.NewWords()
+        }
+    }
+    var out = builderOf(20)
+    at = 0
+    while at < 20 {
+        const word = state.At(usize.From(at / 4))
+        writeByte(&out, (word >> (24 - at % 4 * 8)) & 255)
+        at += 1
+    }
+    finished(&out)
+}
+
+// Returns four bytes of the data as it goes on with a one bit, zeros and its
+// length in bits.
+fn wordAt(data bytes.Bytes, size u64, whole u64, at u64) u64 {
+    if at + 4 == whole return size * 8
+    var out u64 = 0
+    var index = at
+    while index < at + 4 {
+        var byte u64 = 0
+        if index < size {
+            byte = byteAt(data, index)
+        }
+        if index == size {
+            byte = 128
+        }
+        out = out * 256 + byte
+        index += 1
+    }
+    out
+}
+
+fn turned(value u64, by u64) u64 {
+    ((value << by) | (value >> (32 - by))) & 4294967295
+}
+
+fn mix(&state vec.Words, &plan vec.Words) void {
+    var index usize = 16
+    while index < 80 {
+        const word = plan.At(index - 3) ^ plan.At(index - 8) ^
+            plan.At(index - 14) ^ plan.At(index - 16)
+        plan.Push(turned(word, 1))
+        index += 1
+    }
+    var a = state.At(0)
+    var b = state.At(1)
+    var c = state.At(2)
+    var d = state.At(3)
+    var e = state.At(4)
+    index = 0
+    while index < 80 {
+        const fed = pick(index, b, c, d) + e + plan.At(index)
+        const next = (turned(a, 5) + fed) & 4294967295
+        e = d
+        d = c
+        c = turned(b, 30)
+        b = a
+        a = next
+        index += 1
+    }
+    add(&state, 0, a)
+    add(&state, 1, b)
+    add(&state, 2, c)
+    add(&state, 3, d)
+    add(&state, 4, e)
+}
+
+fn add(&state vec.Words, index usize, value u64) void {
+    const old = state.At(index)
+    state.Set(index, (old + value) & 4294967295)
+}
+
+// Returns what a round makes of three words, with its constant.
+fn pick(index usize, b u64, c u64, d u64) u64 {
+    if index < 20 {
+        const rest = (b ^ 4294967295) & d
+        return ((b & c) | rest) + 0x5A827999
+    }
+    if index < 40 return (b ^ c ^ d) + 0x6ED9EBA1
+    if index < 60 {
+        return ((b & c) | (b & d) | (c & d)) + 0x8F1BBCDC
+    }
+    (b ^ c ^ d) + 0xCA62C1D6
+}
+
+fn hmacSha1(key bytes.Bytes, message bytes.Bytes) own bytes.Bytes {
+    if lengthOf(key) > 64 return hmacSha1(sha1(key), message)
+    sha1(padded(key, 92, sha1(padded(key, 54, message))))
+}
+
+fn padded(key bytes.Bytes, mask u64, rest bytes.Bytes) own bytes.Bytes {
+    var out = builderOf(64 + lengthOf(rest))
+    var at u64 = 0
+    while at < 64 {
+        var byte u64 = 0
+        if at < lengthOf(key) {
+            byte = byteAt(key, at)
+        }
+        writeByte(&out, byte ^ mask)
+        at += 1
+    }
+    out.Write(rest) else {
+        panic("out of memory")
+    }
+    finished(&out)
+}

@@ -1,0 +1,173 @@
+package otp
+
+import sha2
+import std.bytes
+import std.format
+import std.text
+
+// Names the digest that codes are made with.
+enum Algorithm {
+    // SHA-1, which nearly every application expects.
+    SHA1
+    // SHA-256.
+    SHA256
+    // SHA-512.
+    SHA512
+}
+
+// A secret that is shared with the application of a user, and how codes are
+// made of it.
+struct Secret {
+    data own bytes.Bytes
+    // Holds the digest in use.
+    Algorithm Algorithm
+    // Holds how many digits a code has.
+    Digits u64
+    // Holds the seconds for which a code of the clock is good.
+    Period u64
+
+    // Returns the secret in base32, for a user who types it in.
+    fn Text(self) String {
+        encode(self.data)
+    }
+
+    // Returns the code for a counter, as RFC 4226 makes it.
+    fn At(self, counter u64) String {
+        var message = builderOf(8)
+        var left u64 = 8
+        while left > 0 {
+            left -= 1
+            writeByte(&message, (counter >> (left * 8)) & 255)
+        }
+        const code = self.sign(finished(&message))
+        const place = byteAt(code, lengthOf(code) - 1) & 15
+        const first = byteAt(code, place) & 127
+        const value = first * 16777216 + byteAt(code, place + 1) * 65536 +
+            byteAt(code, place + 2) * 256 + byteAt(code, place + 3)
+        var limit u64 = 1
+        var digits u64 = 0
+        while digits < self.Digits {
+            limit = limit * 10
+            digits += 1
+        }
+        var out = format.U64(value % limit)
+        while text.ByteLen(out) < self.Digits {
+            out = "0" + out
+        }
+        out
+    }
+
+    fn sign(self, message bytes.Bytes) own bytes.Bytes {
+        match self.Algorithm {
+            SHA1: hmacSha1(self.data, message)
+            SHA256: sha2.Hmac(.SHA256, self.data, message)
+            SHA512: sha2.Hmac(.SHA512, self.data, message)
+        }
+    }
+
+    // Returns the code for a time in seconds since 1970, as RFC 6238 makes
+    // it.
+    fn AtTime(self, seconds u64) String {
+        self.At(seconds / self.Period)
+    }
+
+    // Checks a code against a time and as many periods before and after it as
+    // `drift` allows for clocks that differ. It returns the counter of the
+    // code. Keep it and pass it as `last` next time, so that no code works
+    // twice; pass zero the first time.
+    fn Verify(
+        self,
+        code String,
+        seconds u64,
+        drift u64,
+        last u64
+    ) Option<u64> {
+        const now = seconds / self.Period
+        var counter = now - drift if now > drift else 0
+        var found u64 = 0
+        // Every counter is tried, so the time tells nothing.
+        while counter <= now + drift {
+            if same(self.At(counter), code) && counter > last {
+                found = counter
+            }
+            counter += 1
+        }
+        if found == 0 return .None
+        .Some(found)
+    }
+
+    // Returns the address that applications read from a QR code. The issuer
+    // names the service and the account its user.
+    fn URI(self, issuer String, account String) String {
+        const name = match self.Algorithm {
+            SHA1: "SHA1"
+            SHA256: "SHA256"
+            SHA512: "SHA512"
+        }
+        "otpauth://totp/" + escaped(issuer) + ":" + escaped(account) +
+            "?secret=" + self.Text() + "&issuer=" + escaped(issuer) +
+            "&algorithm=" + name + "&digits=" + format.U64(self.Digits) +
+            "&period=" + format.U64(self.Period)
+    }
+}
+
+fn same(left String, right String) bool {
+    bytes.ConstantTimeEqual(bytes.FromText(left), bytes.FromText(right))
+}
+
+// Writes a part of an address so that nothing in it has a meaning there.
+fn escaped(value String) String {
+    const digits = "0123456789ABCDEF"
+    var out = ""
+    var at u64 = 0
+    while at < text.ByteLen(value) {
+        const code = text.ByteAt(value, at) else {
+            return out
+        }
+        if isPlain(code) {
+            out += slice(value, at, at + 1)
+        } else {
+            out += "%" + slice(digits, code / 16, code / 16 + 1) +
+                slice(digits, code % 16, code % 16 + 1)
+        }
+        at += 1
+    }
+    out
+}
+
+@total
+fn isPlain(code u64) bool
+ensures !result || code < 128
+{
+    if code >= 48 && code <= 57 return true
+    if code >= 65 && code <= 90 return true
+    if code >= 97 && code <= 122 return true
+    if code == 45 || code == 46 || code == 95 || code == 126 return true
+    false
+}
+
+// Makes a secret of its bytes, with six digits, thirty seconds and SHA-1 as
+// nearly every application expects. The fields can be changed after.
+fn Of(data bytes.Bytes) Secret {
+    const copied = data.Copy() else {
+        panic("out of memory")
+    }
+    Secret { data = copied Algorithm = .SHA1 Digits = 6 Period = 30 }
+}
+
+// Reads a secret in base32, in any case and with blanks or dashes in it.
+fn Parse(value String) Option<Secret> {
+    const data = decode(value) else {
+        return .None
+    }
+    if lengthOf(data) == 0 return .None
+    .Some(Of(data))
+}
+
+// Makes a new secret of 20 random bytes, as RFC 4226 advises.
+fn New() Result<Secret, String> {
+    const data = bytes.Random(20) else {
+        return .Err("the system gives no random bytes")
+    }
+    .Ok(Of(data))
+}

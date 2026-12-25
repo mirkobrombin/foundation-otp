@@ -1,0 +1,8 @@
+format foundation.lock/v1
+root otp 0.1.0
+target linux
+package sha2 0.1.0 sha256:8c8dffa745267df529bd4bfea1d1a3bd0902e1c7eeb2db3f663ca6bbd7746b69 registry foundation
+package vec 0.1.0 sha256:0a6ca78361aa52b02deac14d8be38e3042fb61d44c68bacd27f7d74674c02c35 registry foundation
+edge otp sha2
+edge otp vec
+edge sha2 vec

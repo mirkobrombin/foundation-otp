@@ -1,0 +1,107 @@
+package otp
+
+import std.bytes
+import std.text
+
+// Writes bytes in base32 without padding, as secrets are shown to people.
+fn encode(data bytes.Bytes) String {
+    const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    const size = lengthOf(data)
+    var out = ""
+    var held u64 = 0
+    var bits u64 = 0
+    var at u64 = 0
+    while at < size {
+        held = (held & 31) * 256 + byteAt(data, at)
+        bits += 8
+        at += 1
+        while bits >= 5 {
+            bits -= 5
+            const digit = (held >> bits) & 31
+            out += slice(letters, digit, digit + 1)
+        }
+    }
+    if bits > 0 {
+        const digit = (held << (5 - bits)) & 31
+        out += slice(letters, digit, digit + 1)
+    }
+    out
+}
+
+@total
+fn digitOf(code u64) u64
+ensures result <= 32
+{
+    if code >= 65 && code <= 90 return code - 65
+    if code >= 97 && code <= 122 return code - 97
+    if code >= 50 && code <= 55 return code - 24
+    32
+}
+
+// Reads base32 in any case. Blanks, dashes and padding may stand in it.
+fn decode(value String) Option<own bytes.Bytes> {
+    const size = text.ByteLen(value)
+    var out = builderOf(size + 1)
+    var held u64 = 0
+    var bits u64 = 0
+    var at u64 = 0
+    while at < size {
+        const code = text.ByteAt(value, at) else {
+            return .None
+        }
+        at += 1
+        if code == 32 || code == 45 || code == 61 {
+            continue
+        }
+        const digit = digitOf(code)
+        if digit == 32 return .None
+        held = (held & 255) * 32 + digit
+        bits += 5
+        if bits >= 8 {
+            bits -= 8
+            writeByte(&out, (held >> bits) & 255)
+        }
+    }
+    .Some(finished(&out))
+}
+
+fn slice(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else {
+        return ""
+    }
+    part
+}
+
+fn lengthOf(data bytes.Bytes) u64 {
+    const size = data.Len() else {
+        panic("closed bytes")
+    }
+    size
+}
+
+fn byteAt(data bytes.Bytes, at u64) u64 {
+    const value = data.At(at) else {
+        panic("closed bytes")
+    }
+    value
+}
+
+fn builderOf(size u64) own bytes.Builder {
+    const out = bytes.NewBuilder(size) else {
+        panic("out of memory")
+    }
+    out
+}
+
+fn writeByte(&into bytes.Builder, value u64) void {
+    into.WriteByte(value) else {
+        panic("out of memory")
+    }
+}
+
+fn finished(&from bytes.Builder) own bytes.Bytes {
+    const out = from.Finish() else {
+        panic("out of memory")
+    }
+    out
+}
